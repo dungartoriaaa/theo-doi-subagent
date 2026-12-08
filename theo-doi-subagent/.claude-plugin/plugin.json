@@ -1,0 +1,9 @@
+{
+  "name": "theo-doi-subagent",
+  "version": "0.1.0",
+  "description": "Pane theo dõi subagent: linh vật pixel, model, mức suy luận, ctx, chi phí, thời gian",
+  "author": {
+    "name": "dungartoriaaa"
+  },
+  "types": "./types/index.d.ts"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "mods-ca-nhan",
+  "owner": { "name": "Dung" },
+  "plugins": [
+    {
+      "name": "theo-doi-subagent",
+      "source": "./theo-doi-subagent",
+      "description": "Pane theo dõi subagent: linh vật pixel, model, mức suy luận, ctx, chi phí, thời gian"
+    }
+  ]
+}

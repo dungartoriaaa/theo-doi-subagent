@@ -121,9 +121,89 @@ test('band trên ô nhập đếm tiến độ đợt đang chạy', async ($, o
   }
 })
 
-test('chưa có subagent thì pane báo trống', async ($, on) => {
+test('chưa có việc nền thì pane báo trống', async ($, on) => {
   on('agent.list', () => ({ value: [] }))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('Chưa có subagent nào trong phiên này.')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('Chưa có subagent hay lệnh nền nào trong phiên này.')
+  await ui.unmount()
+})
+
+const THONG_BAO = `<task-notification>
+<task-id>b1</task-id>
+<tool-use-id>toolu_1</tool-use-id>
+<status>completed</status>
+<summary>Background command "Chạy build" completed (exit code 0)</summary>
+</task-notification>
+<task-notification>
+<task-id>b2</task-id>
+<status>completed</status>
+<summary>Background command "Chạy test" completed (exit code 1)</summary>
+</task-notification>`
+
+test('lệnh shell chạy nền hiện trong pane, xong thì đổi trạng thái', async ($, on) => {
+  const dongHo = mock.clock(on, { now: 1_000 })
+  on('agent.list', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  let soLan = 0
+  on('tool.call', () => {
+    soLan += 1
+    return {
+      result: {
+        stdout: '',
+        stderr: '',
+        interrupted: false,
+        backgroundTaskId: `b${soLan}`,
+      },
+    }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+
+  await $.tool.call({ tool: 'Bash', command: 'npm run build', description: 'Chạy build', run_in_background: true })
+  await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Chạy test', run_in_background: true })
+  await dongHo.advance(65_000)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /Chạy build/ }))?.text).toBe('Chạy build')
+    expect((await ui.find({ type: 'Text', text: /npm run build/ }))?.text).toBe('$ npm run build')
+    expect((await ui.find({ type: 'Text', text: /Đang chạy · 2/ }))?.text).toBeTruthy()
+    await ui.unmount()
+  }
+
+  await $.prompt.submit({ text: THONG_BAO, wait: false, origin: { kind: 'task-notification' } })
+  await dongHo.settle()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /Đã xong · 2/ }))?.text).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /mã thoát 1/ }))?.text).toContain('Lỗi')
+  expect((await ui.find({ type: 'Text', text: /mã thoát 0/ }))?.text).toContain('Hoàn tất')
+  await ui.unmount()
+})
+
+test('band đếm lệnh nền đang chạy', async ($, on) => {
+  mock.clock(on, { now: 1_000 })
+  on('agent.list', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('tool.call', () => ({
+    result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b9' },
+  }))
+
+  await $.tool.call({ tool: 'Bash', command: 'sleep 60', run_in_background: true })
+
+  const ui = await $.ui.mount({
+    plugin: 'theo-doi-subagent',
+    surface: 'desktop',
+    component: 'AbovePrompt',
+    props: {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: true,
+      maxRows: 3,
+      bodyColumns: 80,
+      scroll: { offset: 0, bodyRows: 3 },
+      view: {},
+    },
+  })
+  expect((await ui.find({ type: 'Text', text: /Lệnh nền:/ }))?.text).toBe('Lệnh nền: 0/1 xong')
   await ui.unmount()
 })

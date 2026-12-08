@@ -1,18 +1,25 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, AgentStatus, EngineInterface, Register } from 'claude-code'
 
-import type { BanChup, TheSubagent } from '../types'
+import type { BanChup, LenhNen, TheSubagent } from '../types'
 
 const PANE = 'theo-doi-subagent'
 const TIEU_DE = 'Subagent'
 const CHU_KY_MS = 2000
 
-// Đổi tag khi cấu trúc BanChup đổi: giá trị bản cũ lưu (sống qua reload) sẽ bị bỏ.
+// Đổi tag khi cấu trúc đổi: giá trị bản cũ lưu (sống qua reload) sẽ bị bỏ.
 const banChup = atom(
   { plugin: 'theo-doi-subagent', key: 'banChup' } as const,
   { danhSach: [], capNhatLuc: 0 } as BanChup,
   { shape: 'ban-chup-1' },
 )
+const lenhNen = atom(
+  { plugin: 'theo-doi-subagent', key: 'lenhNen' } as const,
+  [] as LenhNen[],
+  { shape: 'lenh-nen-1' },
+)
+
+const moPane = ($: EngineInterface) => $.ui.open({ id: PANE, title: TIEU_DE })
 
 // ---------- Dữ liệu ----------
 
@@ -84,14 +91,17 @@ async function lamMoi($: EngineInterface) {
     const danhSach = [...theoId.values()]
       .sort((x, y) => x.batDau - y.batDau)
       .slice(-60)
-    const conChay = danhSach.some(t => laDangChay(t.trangThai))
+    const lenh = await read($, lenhNen)
+    const conChay =
+      danhSach.some(t => laDangChay(t.trangThai)) ||
+      lenh.some(l => l.trangThai === 'running')
 
-    // Đang có subagent chạy thì cập nhật mỗi nhịp để đồng hồ chạy; rảnh thì chỉ khi có đổi.
+    // Đang có việc chạy thì cập nhật mỗi nhịp để đồng hồ chạy; rảnh thì chỉ khi có đổi.
     if (!coDoi && !conChay) return
     await update($, banChup, () => ({ danhSach, capNhatLuc: bayGio }))
 
-    if (cu.danhSach.length === 0 && danhSach.length > 0) {
-      void $.ui.open({ id: PANE, title: TIEU_DE })
+    if (cu.danhSach.length === 0 && danhSach.length > 0 && lenh.length === 0) {
+      void moPane($)
     }
   } finally {
     dangLam = false
@@ -226,13 +236,86 @@ const ganHinh = (ds: TheSubagent[]) => {
   return ketQua
 }
 
+// ---------- Lệnh shell chạy nền ----------
+
+type ThongBao = { id?: string; toolUseId?: string; trangThai: LenhNen['trangThai']; maThoat?: number }
+
+const the_ = (khoi: string, ten: string) =>
+  new RegExp(`<${ten}>([\\s\\S]*?)</${ten}>`).exec(khoi)?.[1]?.trim()
+
+// Một prompt task-notification có thể gom nhiều khối <task-notification>.
+const docThongBao = (text: string): ThongBao[] =>
+  [...text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)].map(([, khoi = '']) => {
+    const trangThaiGoc = the_(khoi, 'status') ?? ''
+    const maThoatChu = /exit code (-?\d+)/i.exec(the_(khoi, 'summary') ?? '')?.[1]
+    const maThoat = maThoatChu === undefined ? undefined : Number(maThoatChu)
+    const trangThai: LenhNen['trangThai'] =
+      trangThaiGoc === 'killed'
+        ? 'killed'
+        : trangThaiGoc === 'failed' || (maThoat !== undefined && maThoat !== 0)
+          ? 'failed'
+          : 'completed'
+    return { id: the_(khoi, 'task-id'), toolUseId: the_(khoi, 'tool-use-id'), trangThai, maThoat }
+  })
+
+const NHAN_LENH: Record<LenhNen['trangThai'], string> = {
+  running: 'Đang chạy',
+  completed: 'Hoàn tất',
+  failed: 'Lỗi',
+  killed: 'Đã dừng',
+}
+
+// Biểu tượng cửa sổ terminal pixel, cùng cỡ lưới với linh vật.
+const SVG_TERMINAL = (() => {
+  const luoi = [
+    '............',
+    '............',
+    '............',
+    '............',
+    'KKKKKKKKKKKK',
+    'KRYGKKKKKKKK',
+    'KKKKKKKKKKKK',
+    'KNNNNNNNNNNK',
+    'KNGNNNNNNNNK',
+    'KNNGNNNNNNNK',
+    'KNGNNGGGNNNK',
+    'KNNNNNNNNNNK',
+    'KKKKKKKKKKKK',
+    '............',
+  ]
+  const mau: Record<string, string> = { K: '#3A3F4B', N: '#1B1E24', R: '#E5534B', Y: '#E0B35A', G: '#57C785' }
+  let rects = ''
+  luoi.forEach((dong, y) =>
+    [...dong].forEach((c, x) => {
+      if (mau[c]) rects += `<rect x="${x}" y="${y}" width="1" height="1" fill="${mau[c]}"/>`
+    }),
+  )
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 14" shape-rendering="crispEdges">${rects}</svg>`
+})()
+
 // ---------- Hooks ----------
+
+async function ghiNhanThongBao($: EngineInterface, text: string) {
+  const thongBao = docThongBao(text)
+  if (thongBao.length === 0) return
+  const bayGio = await $.clock.now()
+  await update($, lenhNen, ds =>
+    ds.map(l => {
+      const tb = thongBao.find(t => t.id === l.id || (t.toolUseId && t.toolUseId === l.toolUseId))
+      return tb && l.trangThai === 'running'
+        ? { ...l, trangThai: tb.trangThai, ketThuc: bayGio, maThoat: tb.maThoat }
+        : l
+    }),
+  )
+}
+
+type Muc = { kieu: 'agent'; t: TheSubagent } | { kieu: 'lenh'; l: LenhNen }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'theo-doi-subagent',
-      description: 'Mở pane theo dõi subagent',
+      description: 'Mở pane theo dõi subagent và lệnh shell chạy nền',
     })
     $.clock.every(CHU_KY_MS, () => void lamMoi($))
     void lamMoi($)
@@ -241,9 +324,53 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'theo-doi-subagent' }, async $ => {
-    await $.ui.open({ id: PANE, title: TIEU_DE })
+    await moPane($)
 
     return { text: 'Đã mở pane Subagent.' }
+  })
+
+  // Lệnh Bash của vòng chính được đưa xuống nền (run_in_background hoặc Ctrl+B).
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    try {
+      if (e.tool !== 'Bash' || e.agentId || ran.deny !== undefined || ran.isError) return ran
+      const id = (ran.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId
+      if (!id) return ran
+
+      const bayGio = await $.clock.now()
+      const lenh = e.command.trim()
+      const moi: LenhNen = {
+        id,
+        toolUseId: e.tool_use_id,
+        moTa: e.description?.trim() || (lenh.length > 60 ? `${lenh.slice(0, 57)}…` : lenh),
+        lenh,
+        trangThai: 'running',
+        batDau: bayGio,
+      }
+      const truoc = await read($, lenhNen)
+      await update($, lenhNen, ds => [...ds.filter(l => l.id !== id), moi].slice(-60))
+
+      const { danhSach } = await read($, banChup)
+      if (truoc.length === 0 && danhSach.length === 0) void moPane($)
+      void lamMoi($)
+    } catch {
+      // Theo dõi hỏng thì bỏ qua, không đụng tới kết quả của lệnh.
+    }
+
+    return ran
+  })
+
+  // Lệnh nền xong: engine gửi một prompt task-notification cho vòng chính.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.origin?.kind === 'task-notification' || e.text.includes('<task-notification>')) {
+      try {
+        await ghiNhanThongBao($, e.text)
+      } catch {
+        // Bỏ qua: không chặn thông báo đi tiếp.
+      }
+    }
+
+    return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -251,11 +378,12 @@ export const register: Register = on => {
     const { Box, Text, Button, Progress } = bang
     const Svg = 'Svg' in bang ? bang.Svg : undefined
     const { danhSach, capNhatLuc } = await read($, banChup)
+    const lenh = await read($, lenhNen)
 
-    if (danhSach.length === 0) {
+    if (danhSach.length === 0 && lenh.length === 0) {
       return (
         <Box flexDirection="column" padding={1}>
-          <Text dimColor>Chưa có subagent nào trong phiên này.</Text>
+          <Text dimColor>Chưa có subagent hay lệnh nền nào trong phiên này.</Text>
         </Box>
       )
     }
@@ -263,10 +391,24 @@ export const register: Register = on => {
     const hinh = ganHinh(danhSach)
     const tongUsd = danhSach.reduce((n, t) => n + (t.usd ?? 0), 0)
     const tongTok = danhSach.reduce((n, t) => n + t.tokens, 0)
-    const batDauSom = Math.min(...danhSach.map(t => t.batDau))
-    const ketThucMuon = Math.max(...danhSach.map(t => t.ketThuc ?? capNhatLuc))
-    const dangChay = danhSach.filter(t => laDangChay(t.trangThai))
-    const daXong = danhSach.filter(t => !laDangChay(t.trangThai))
+    const moc = [...danhSach.map(t => t.batDau), ...lenh.map(l => l.batDau)]
+    const hetMoc = [
+      ...danhSach.map(t => t.ketThuc ?? capNhatLuc),
+      ...lenh.map(l => l.ketThuc ?? capNhatLuc),
+    ]
+    const tongThoiGian = Math.max(...hetMoc) - Math.min(...moc)
+    const lenhXong = lenh.filter(l => l.trangThai !== 'running').length
+
+    const muc: Muc[] = [
+      ...danhSach.map(t => ({ kieu: 'agent' as const, t })),
+      ...lenh.map(l => ({ kieu: 'lenh' as const, l })),
+    ].sort((x, y) =>
+      (x.kieu === 'agent' ? x.t.batDau : x.l.batDau) - (y.kieu === 'agent' ? y.t.batDau : y.l.batDau),
+    )
+    const laChay = (m: Muc) =>
+      m.kieu === 'agent' ? laDangChay(m.t.trangThai) : m.l.trangThai === 'running'
+    const dangChay = muc.filter(laChay)
+    const daXong = muc.filter(m => !laChay(m))
 
     const oSo = (nhan: string, giaTri: string) => (
       <Box flexDirection="column" borderStyle="round" paddingX={1} flexGrow={1}>
@@ -275,16 +417,17 @@ export const register: Register = on => {
       </Box>
     )
 
-    const the = (t: TheSubagent) => {
+    const dauTrangThai = (chay: boolean, xongTot: boolean) => (chay ? '…' : xongTot ? '✓' : '✗')
+
+    const theAgent = (t: TheSubagent) => {
       const hinhThe = hinh.get(t.id)!
       const chay = laDangChay(t.trangThai)
-      const thoiGian = dongHo((t.ketThuc ?? capNhatLuc) - t.batDau)
       const chiTiet = [
         NHAN_TRANG_THAI[t.trangThai],
         t.ctxPhanTram === undefined ? undefined : `ctx ${t.ctxPhanTram}%`,
         t.tokens ? gonSo(t.tokens) : undefined,
         tien(t.usd),
-        thoiGian,
+        dongHo((t.ketThuc ?? capNhatLuc) - t.batDau),
       ]
         .filter(Boolean)
         .join(' · ')
@@ -305,7 +448,7 @@ export const register: Register = on => {
             <Box flexDirection="row" justifyContent="space-between">
               <Text bold wrap="truncate">{t.moTa}</Text>
               <Text color={MAU_TRANG_THAI[t.trangThai]}>
-                {chay ? '…' : t.trangThai === 'completed' ? '✓' : '✗'}
+                {dauTrangThai(chay, t.trangThai === 'completed')}
               </Text>
             </Box>
             <Text dimColor wrap="truncate">
@@ -326,23 +469,63 @@ export const register: Register = on => {
       )
     }
 
+    const theLenh = (l: LenhNen) => {
+      const chay = l.trangThai === 'running'
+      const chiTiet = [
+        NHAN_LENH[l.trangThai],
+        l.maThoat === undefined ? undefined : `mã thoát ${l.maThoat}`,
+        dongHo((l.ketThuc ?? capNhatLuc) - l.batDau),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+
+      return (
+        <Box key={`lenh-${l.id}`} flexDirection="row" gap={1} paddingY={1}>
+          {Svg ? (
+            <Svg source={SVG_TERMINAL} alt="Lệnh shell chạy nền" width={30} height={35} />
+          ) : (
+            <Text color="#57C785">▶</Text>
+          )}
+          <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+            <Box flexDirection="row" justifyContent="space-between">
+              <Text bold wrap="truncate">{l.moTa}</Text>
+              <Text color={MAU_TRANG_THAI[l.trangThai]}>
+                {dauTrangThai(chay, l.trangThai === 'completed')}
+              </Text>
+            </Box>
+            <Text dimColor mono wrap="truncate">$ {l.lenh}</Text>
+            <Text dimColor wrap="truncate" tabular>{chiTiet}</Text>
+            <Progress
+              label={`${l.moTa}: ${NHAN_LENH[l.trangThai]}`}
+              value={chay ? undefined : 1}
+              valueText={NHAN_LENH[l.trangThai]}
+              color={chay ? undefined : MAU_TRANG_THAI[l.trangThai]}
+            />
+          </Box>
+        </Box>
+      )
+    }
+
+    const ve = (m: Muc) => (m.kieu === 'agent' ? theAgent(m.t) : theLenh(m.l))
+
     return (
       <Box flexDirection="column" paddingX={1}>
         <Box flexDirection="row" gap={1} flexWrap="wrap">
-          {oSo('Chi phí', `≈${tien(tongUsd)}`)}
-          {oSo('Tokens', gonSo(tongTok))}
-          {oSo('Thời gian', dongHo(ketThucMuon - batDauSom))}
+          {danhSach.length > 0 && oSo('Chi phí', `≈${tien(tongUsd)}`)}
+          {danhSach.length > 0 && oSo('Tokens', gonSo(tongTok))}
+          {lenh.length > 0 && oSo('Lệnh nền', `${lenhXong}/${lenh.length}`)}
+          {oSo('Thời gian', dongHo(tongThoiGian))}
         </Box>
         {dangChay.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Text bold>Đang chạy · {dangChay.length}</Text>
-            {dangChay.map(the)}
+            {dangChay.map(ve)}
           </Box>
         )}
         {daXong.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <Text bold>Đã xong · {daXong.length}</Text>
-            {daXong.map(the)}
+            {daXong.map(ve)}
           </Box>
         )}
         <Box marginTop={1}>
@@ -350,7 +533,10 @@ export const register: Register = on => {
             key="xoa"
             label="Xoá danh sách"
             variant="secondary"
-            onPress={() => update($, banChup, () => ({ danhSach: [], capNhatLuc: 0 }))}
+            onPress={async () => {
+              await update($, banChup, () => ({ danhSach: [], capNhatLuc: 0 }))
+              await update($, lenhNen, () => [])
+            }}
           />
         </Box>
       </Box>
@@ -358,29 +544,35 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
     const { danhSach } = await read($, banChup)
-    const dangChay = danhSach.filter(t => laDangChay(t.trangThai))
-    if (e.props.hasSurvey || dangChay.length === 0) return next(e)
+    const lenh = await read($, lenhNen)
+    const phan: string[] = []
 
-    // Đợt hiện tại: các subagent bắt đầu từ lúc con đầu tiên đang chạy khởi động.
-    const moc = Math.min(...dangChay.map(t => t.batDau))
-    const dot = danhSach.filter(t => t.batDau >= moc)
-    const xong = dot.filter(t => !laDangChay(t.trangThai)).length
-    const usd = dot.reduce((n, t) => n + (t.usd ?? 0), 0)
+    // Đợt hiện tại: từ lúc việc đang chạy sớm nhất khởi động.
+    const agentChay = danhSach.filter(t => laDangChay(t.trangThai))
+    if (agentChay.length > 0) {
+      const moc = Math.min(...agentChay.map(t => t.batDau))
+      const dot = danhSach.filter(t => t.batDau >= moc)
+      const xong = dot.filter(t => !laDangChay(t.trangThai)).length
+      const usd = dot.reduce((n, t) => n + (t.usd ?? 0), 0)
+      phan.push(`Subagent: ${xong}/${dot.length} xong · ≈${tien(usd)}`)
+    }
+    const lenhChay = lenh.filter(l => l.trangThai === 'running')
+    if (lenhChay.length > 0) {
+      const moc = Math.min(...lenhChay.map(l => l.batDau))
+      const dot = lenh.filter(l => l.batDau >= moc)
+      const xong = dot.filter(l => l.trangThai !== 'running').length
+      phan.push(`Lệnh nền: ${xong}/${dot.length} xong`)
+    }
+    if (phan.length === 0) return next(e)
 
     const { Box, Text, Button } = $.ui.resolve(e)
 
     return (
       <Box flexDirection="row" gap={1}>
-        <Text>
-          Subagent: {xong}/{dot.length} xong · ≈{tien(usd)}
-        </Text>
-        <Button
-          key="mo-pane"
-          label="Mở pane"
-          plain
-          onPress={() => $.ui.open({ id: PANE, title: TIEU_DE })}
-        />
+        <Text>{phan.join('  |  ')}</Text>
+        <Button key="mo-pane" label="Mở pane" plain onPress={() => moPane($)} />
       </Box>
     )
   })

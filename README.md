@@ -15,6 +15,19 @@ Chạy được trên terminal, tab Code của Claude Desktop, VS Code và app m
 
 ## Cài đặt
 
+### Cách khuyên dùng: qua marketplace tiếng Việt
+
+Mod này có trong marketplace [claude-mods-tieng-viet](https://github.com/dungartoriaaa/claude-mods-tieng-viet), cùng các mod đã dịch sang tiếng Việt (filetree, cache-tax, human-in-the-loop). Thêm marketplace một lần là cài được tất cả:
+
+```
+claude plugin marketplace add dungartoriaaa/claude-mods-tieng-viet
+claude plugin install theo-doi-subagent@mods-tieng-viet
+```
+
+Marketplace đó lấy code thẳng từ repo này, nên bản cài qua hai đường giống hệt nhau.
+
+### Cài riêng từ repo này
+
 Gõ trong ô nhập của một phiên Claude Code chạy trên terminal:
 
 ```
@@ -27,7 +40,7 @@ Trả lời `y` để thêm marketplace, rồi chọn phạm vi (user là phạm
 claude plugin install theo-doi-subagent --marketplace dungartoriaaa/theo-doi-subagent
 ```
 
-Trong app Claude Desktop (nơi `/plugin` không chạy): bấm dấu + cạnh ô nhập, chọn Plugins, rồi Add marketplace với `dungartoriaaa/theo-doi-subagent`, sau đó Add plugin.
+Trong app Claude Desktop (nơi `/plugin` không chạy): bấm dấu + cạnh ô nhập, chọn Plugins, rồi Add marketplace với `dungartoriaaa/claude-mods-tieng-viet` (hoặc `dungartoriaaa/theo-doi-subagent`), sau đó Add plugin.
 
 Cần Claude Code từ bản 2.1.335 trở lên.
 

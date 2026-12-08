@@ -27,3 +27,7 @@ claude plugin install theo-doi-subagent --marketplace dungartoriaaa/theo-doi-sub
 Trong app Claude Desktop (nơi `/plugin` không chạy): bấm dấu + cạnh ô nhập, chọn Plugins, rồi Add marketplace với `dungartoriaaa/theo-doi-subagent`, sau đó Add plugin.
 
 Cần Claude Code từ bản 2.1.335 trở lên.
+
+## Giấy phép
+
+MIT. Xem file [LICENSE](LICENSE).
